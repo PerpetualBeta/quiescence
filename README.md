@@ -2,6 +2,8 @@
 
 A native macOS menu bar app that hides or quits apps after you stop using them for a set time.
 
+![Quiescence settings: the Pause all timers switch, then one card per app with its Hide after and Quit after pickers](assets/settings.png)
+
 ## What it does
 
 - Sits in the menu bar as a moon icon; it lightens when timers are paused
