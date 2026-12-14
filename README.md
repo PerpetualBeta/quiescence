@@ -52,3 +52,7 @@ The icon is generated, not stored art: `generate_icon.swift` draws it (the Jorvi
 - Rules live in the `cc.jorviksoftware.Quiescence` defaults domain, key `rules`, as JSON.
 - An install that predates the release bundle id (`local.quiescence`) migrates its rules across on first launch. The old domain is left untouched.
 - Diagnostic logging is off by default: `defaults write cc.jorviksoftware.Quiescence debugLogging -bool YES` writes timestamped lines to `~/Library/Logs/Quiescence/quiescence.log` (rotates at 4 MB, keeps one previous generation).
+
+---
+
+Quiescence is provided by [Jorvik Software](https://jorviksoftware.cc/). If you find it useful, consider [buying me a coffee](https://jorviksoftware.cc/donate).
