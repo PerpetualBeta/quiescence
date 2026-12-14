@@ -1,6 +1,5 @@
 import AppKit
 import Observation
-import ServiceManagement
 
 /// One timer: whether it is on, and after how many idle minutes it fires.
 struct IdleTimer: Codable, Hashable {
@@ -75,7 +74,16 @@ final class RuleStore {
     private static let secondsPerMinute: TimeInterval = 60
 
     var rules: [AppRule] = [] { didSet { save() } }
-    var paused = false { didSet { UserDefaults.standard.set(paused, forKey: Self.pausedKey) } }
+    var paused = false {
+        didSet {
+            UserDefaults.standard.set(paused, forKey: Self.pausedKey)
+            // The shell (AppDelegate) watches this to flip the menu-bar icon,
+            // wherever the pause is toggled from.
+            pausedDidChange?()
+        }
+    }
+    /// Set by the shell so the menu-bar icon follows the pause state.
+    @ObservationIgnored var pausedDidChange: (() -> Void)?
     private(set) var now = Date()
     /// Observed, so the Add menu updates as apps launch and quit.
     private(set) var runningApps = NSWorkspace.shared.runningApplications
@@ -86,6 +94,7 @@ final class RuleStore {
     @ObservationIgnored private var timer: Timer?
 
     init() {
+        Self.migrateFromLegacyDomain()
         if let data = UserDefaults.standard.data(forKey: Self.rulesKey),
            let saved = try? JSONDecoder().decode([AppRule].self, from: data) {
             rules = saved
@@ -105,6 +114,22 @@ final class RuleStore {
         }
     }
 
+    /// One-time migration from the pre-release bundle id (`local.quiescence`),
+    /// which held the same `rules` JSON and the same `paused` flag. Copies the
+    /// bytes across as-is; the old domain is left untouched, so the pre-release
+    /// build keeps working until it is replaced. Runs only when the new domain
+    /// has no rules yet, so a migrated install is never overwritten.
+    private static func migrateFromLegacyDomain() {
+        guard UserDefaults.standard.data(forKey: rulesKey) == nil,
+              let legacy = UserDefaults(suiteName: "local.quiescence"),
+              let data = legacy.data(forKey: rulesKey) else { return }
+        UserDefaults.standard.set(data, forKey: rulesKey)
+        if legacy.bool(forKey: pausedKey) {
+            UserDefaults.standard.set(true, forKey: pausedKey)
+        }
+        quLog("migrated \(data.count) bytes of rules from local.quiescence")
+    }
+
     // MARK: Rules
 
     func contains(_ bundleID: String) -> Bool {
@@ -119,9 +144,13 @@ final class RuleStore {
             ?? url.deletingPathExtension().lastPathComponent
         rules.append(AppRule(bundleID: id, name: name, path: url.path))
         rules.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        quLog("added rule: \(name) (\(id)) at \(url.path)")
     }
 
     func remove(_ bundleID: String) {
+        if let rule = rules.first(where: { $0.bundleID == bundleID }) {
+            quLog("removed rule: \(rule.name) (\(bundleID))")
+        }
         rules.removeAll { $0.bundleID == bundleID }
     }
 
@@ -145,29 +174,6 @@ final class RuleStore {
         let idleMinutes = Int(now.timeIntervalSince(since) / Self.secondsPerMinute)
         let idle = idleMinutes < 1 ? "under a minute" : "\(idleMinutes) min"
         return app.isHidden ? "Hidden, idle \(idle)" : "Idle \(idle)"
-    }
-
-    // MARK: Launch at login
-
-    /// Observed copy of the login item state, so the UI updates when it changes.
-    private(set) var launchAtLogin = RuleStore.loginItemEnabled
-
-    private static var loginItemEnabled: Bool {
-        SMAppService.mainApp.status == .enabled
-    }
-
-    func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {
-            NSLog("Quiescence: launch at login change failed: \(error.localizedDescription)")
-        }
-        launchAtLogin = Self.loginItemEnabled
-    }
-
-    /// Picks up changes made in System Settings > General > Login Items.
-    func refreshLaunchAtLogin() {
-        launchAtLogin = Self.loginItemEnabled
     }
 
     // MARK: Tracking
@@ -219,11 +225,13 @@ final class RuleStore {
                 }
 
                 if due(rule.quit), (quitRetryAfter[rule.bundleID] ?? .distantPast) <= now {
+                    quLog("quit timer fired: \(rule.name)")
                     app.terminate()
                     // If the app refuses (for example, an unsaved document), wait a full timeout before asking again.
                     quitRetryAfter[rule.bundleID] = now.addingTimeInterval(Double(rule.quit.minutes) * Self.secondsPerMinute)
                 } else if due(rule.hide), !app.isHidden {
                     // Hiding does not reset idle time, so a later Quit timer still runs.
+                    quLog("hide timer fired: \(rule.name)")
                     app.hide()
                 }
             }
